@@ -427,8 +427,11 @@ for (const e of enriched) {
   let targets = '详见原文';
   if (targetSlices.length) {
     const zhs = await Promise.all(targetSlices.map((s) => news.translateOne(s)));
+    // 翻译端点不可达时 translateOne 会原样返回英文。袭击后果区块要求全中文展示，
+    // 未译成中文的段落一律丢弃，宁可显示「详见原文」也不把英文摘要摆到用户面前。
+    const isChinese = (s) => /[\u4e00-\u9fff]/.test(String(s || ''));
     // 翻译后的摘要本身已带句末「。」，拼接前先剥掉末尾句号，再用「；」连接、末尾补一个，避免「。；」重复标点。
-    const joined = zhs.map((z) => (z && z.trim()) ? z.trim().replace(/[。.]+$/, '') : '').filter(Boolean);
+    const joined = zhs.filter(isChinese).map((z) => z.trim().replace(/[。.]+$/, '')).filter(Boolean);
     if (joined.length) targets = joined.join('；') + '。';
   }
 
@@ -449,10 +452,10 @@ for (const e of enriched) {
   const item = {
     date,
     title,
-    source: SOURCE_NAME + (kpUsed ? ' + Kyiv Post' : ''),
+    source: kpUsed ? '乌通社 + 基辅邮报' : '乌通社',
     sourceType: kpUsed
-      ? '乌通社英文 RSS 自动索引；发射/拦截总数由 Kyiv Post 转述的乌空军通报补全（均仅官方公布数字）'
-      : '乌通社英文 RSS 自动索引（破例含乌空军战报发射与拦截统计）',
+      ? '乌通社英文版自动索引；发射与拦截总数由基辅邮报转述的乌克兰空军通报补全（仅采用官方公布数字）'
+      : '乌通社英文版自动索引（含乌克兰空军战报的发射与拦截统计）',
     url: spine ? spine.url : '',
     missiles: missilesStr,
     drones: dronesStr,
@@ -517,7 +520,9 @@ async function buildInterfax() {
   let targets = '详见原文';
   if (targetSlices.length) {
     const zhs = await Promise.all(targetSlices.map((s) => news.translateOne(s)));
-    const joined = zhs.map((z) => (z && z.trim()) ? z.trim().replace(/[。.]+$/, '') : '').filter(Boolean);
+    // 同上：翻译失败保留英文原文时丢弃该段，保证袭击后果区块全中文。
+    const isChinese = (s) => /[\u4e00-\u9fff]/.test(String(s || ''));
+    const joined = zhs.filter(isChinese).map((z) => z.trim().replace(/[。.]+$/, '')).filter(Boolean);
     if (joined.length) targets = joined.join('；') + '。';
   }
 
@@ -527,15 +532,15 @@ async function buildInterfax() {
     : '未公布';
   const item = {
     date,
-    title: `俄罗斯对乌袭击事件后果（Interfax 事件级索引，截至 ${date}）`,
-    source: INTERFAX_NAME,
-    sourceType: 'Interfax-Ukraine 乌克兰语 RSS 事件级索引（乌通社维护期间兜底；发射/拦截总数暂缺）',
+    title: `俄罗斯对乌袭击事件后果（国际文传电讯社乌克兰语版事件索引，截至 ${date}）`,
+    source: '国际文传电讯社乌克兰语版',
+    sourceType: '国际文传电讯社乌克兰语版事件索引（乌通社维护期间兜底；发射与拦截总数暂缺）',
     url: spine ? spine.url : '',
     missiles: '乌通社维护中暂缺',
     drones: '乌通社维护中暂缺',
     casualties: casualtiesZh,
     targets,
-    note: '乌通社英文 RSS 维护中（HTTP 503），发射/拦截无人机与导弹总数暂无法获取；下列为 Interfax-Ukraine 当日事件级报道汇总的伤亡与重点目标，并非当日总战报。',
+    note: '乌通社英文版维护中（HTTP 503），发射与拦截无人机、导弹总数暂无法获取；下列为国际文传电讯社乌克兰语版当日事件级报道汇总的伤亡与重点目标，并非当日总战报。',
   };
   return { ok: true, sources: [{ name: INTERFAX_NAME, count: dedup.length }], items: [item] };
 }
@@ -810,8 +815,8 @@ function wrap(items, updatedAt, status) {
     schema: 1,
     updatedAt: updatedAt || new Date().toISOString(),
     status,
-    policy: '袭击后果由服务端自动索引乌通社（Ukrinform）英文 RSS 的 War/Defense 栏目，每日按基辅日期重算一次；'
-      + '从报道中提取导弹、无人机发射总数、拦截数与伤亡数字，经翻译后结构化呈现。为补全发射与拦截数据，破例放行含乌空军战报的报道，'
+    policy: '袭击后果由服务端自动索引乌通社英文版的战事与国防栏目，每日按基辅日期重算一次；'
+      + '从报道中提取导弹、无人机发射总数、拦截数与伤亡数字，经翻译后结构化呈现。为补全发射与拦截数据，破例放行含乌克兰空军战报的报道，'
       + '仅采用官方公布的发射与拦截统计，不触碰坐标 / 航迹 / 防空阵地 / 部署等纯战术情报。这是事后公开报道的汇总索引，不是实时预警，'
       + '数字为截至抓取时各报道提及的口径，可能随新报道更新。',
     items,
@@ -898,7 +903,7 @@ async function getAftermath(force = false) {
   // 导致修好的提取逻辑永远看不到效果），所以继承必须先过 sanity 检查，离谱数字直接丢弃。
   const online = (await fallbackFromOnline()).filter(isSaneItem);
   if (online.length) {
-    const items = online.map((it) => ({ ...it, note: '乌通社英文 RSS 维护中（HTTP 503），自动索引暂未取得今日数据，显示线上最近一条' }));
+    const items = online.map((it) => ({ ...it, note: '乌通社英文版维护中，自动索引暂未取得今日数据，显示线上最近一条' }));
     return wrap(items, '', 'online');
   }
   try {
