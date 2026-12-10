@@ -42,7 +42,7 @@ permissions:
 concurrency:
   group: kyiv-live-snapshot
   # 新心跳主动接管：取消旧循环并立即以新令牌重启第 1 轮，节奏不中断
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
