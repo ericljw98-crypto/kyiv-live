@@ -30,6 +30,9 @@ const { cdpFetchText } = require('./cdp-fetch.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const CACHE_FILE = path.join(ROOT, 'snapshot-out', 'embassy-cache.json');
+// 仓库内「已核实官方提醒」清单：官方 RSS / 使馆页面抓取并核对后写入，作为 WAF 拦截、
+// 云端无 Chrome 时的兜底数据源（同样受 7 天窗口约束，过期自动失效）。
+const VERIFIED_FILE = path.join(ROOT, 'data', 'embassy-alerts.json');
 const CACHE_TTL_MS = 10 * 60 * 1000;
 // 显示有效期：严格 7 天（168 小时）。超过 publishedAt 7 天的提醒不收录、不显示。
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -78,6 +81,56 @@ const HTML_RULES = {
     titleFallback: '法国更新对乌克兰的旅行安全提醒',
   },
 };
+
+// ------------------------------------------- 已核实官方提醒 / 云端直连兜底
+// 美国使馆站点对服务端直连有 WAF，云端 runner 又没有 Chrome。原逻辑在「无 Chrome + 线上有条目」
+// 时直接 return 沿用线上快照，形成「线上没有这条 → 永远继承不到」的死锁（12-11 使馆新警报
+// 因此缺席）。这里补三条出口：① 仓库内已核实清单；② 云端也尝试直连官方 RSS；③ 缓存命中
+// 也重新合并清单。清单条目同样受 7 天窗口约束，过期自动失效，不需要人工删除。
+function readVerifiedAlerts() {
+  try {
+    const j = JSON.parse(fs.readFileSync(VERIFIED_FILE, 'utf8'));
+    const list = Array.isArray(j.items) ? j.items : [];
+    const now = Date.now();
+    return list.filter((it) => {
+      const t = Date.parse(it?.publishedAt);
+      return it && /^https?:\/\//i.test(String(it.url || ''))
+        && Number.isFinite(t) && t >= now - WINDOW_MS && t <= now + 60 * 60 * 1000;
+    }).map((it) => ({
+      title: String(it.title || '').slice(0, 200),
+      titleEn: String(it.titleEn || ''),
+      url: it.url,
+      publishedAt: new Date(Date.parse(it.publishedAt)).toISOString(),
+      source: String(it.source || '美国'),
+      category: String(it.category || ''),
+    }));
+  } catch {
+    return []; // 文件缺失或格式异常时静默跳过，绝不影响其他来源
+  }
+}
+
+// 按 url 去重合并：extras（新抓 / 已核实）优先覆盖 base（线上继承 / 缓存），再按时间倒序截断。
+function mergeVerified(base, extras) {
+  const byUrl = new Map();
+  for (const it of [...base, ...extras]) {
+    if (!it || !it.url) continue;
+    byUrl.set(it.url, it);
+  }
+  return [...byUrl.values()]
+    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
+    .slice(0, MAX_ITEMS);
+}
+
+// 云端无 Chrome 时的美国使馆 RSS 直连尝试：WAF 有时放行，失败静默返回空，不拖慢整轮。
+async function collectUsDirect(src) {
+  try {
+    const xml = await fetchText(src.url, 'direct', 15000);
+    if (!/<rss\b|<feed\b|<item\b/i.test(xml || '')) return [];
+    return parseRssItems(xml, src.country).filter((it) => US_PREFIX.test(it.title));
+  } catch {
+    return [];
+  }
+}
 
 // ---------------------------------------------------------------- 工具函数
 function stripTags(s) {
@@ -309,7 +362,14 @@ function writeCache(payload) {
 // ------------------------------------------------------------- 主入口
 async function getEmbassy() {
   const cache = readCache();
-  if (cache) return { ...cache.payload, fromCache: true };
+  if (cache) {
+    // 缓存命中也要并入新写入的官方核实提醒，否则 10 分钟缓存会把刚抓到的警报挡在门外。
+    return {
+      ...cache.payload,
+      items: mergeVerified(cache.payload.items || [], readVerifiedAlerts()),
+      fromCache: true,
+    };
+  }
 
   const onlineItems = await fetchOnlineItems();
 
@@ -320,7 +380,7 @@ async function getEmbassy() {
     // 即使沿用线上快照，也按当前 7 天窗口过滤，剔除已过期条目（否则云端循环会永久保留陈旧提醒）。
     const now = Date.now();
     const windowStart = now - WINDOW_MS;
-    const items = onlineItems
+    let items = onlineItems
       .filter((it) => {
         const t = Date.parse(it.publishedAt);
         return Number.isFinite(t) && t >= windowStart && t <= now + 60 * 60 * 1000;
@@ -334,6 +394,12 @@ async function getEmbassy() {
         source: it.source,
         category: it.category || '',
       }));
+    // 云端无 Chrome 不代表完全抓不到：官方 RSS 直连有时能过 WAF，先试一次；
+    // 再并入仓库内已核实的官方提醒，彻底拆掉「线上没有 → 永远没有」的继承死锁。
+    const usFresh = await collectUsDirect(SOURCES[0]);
+    if (usFresh.length) items = mergeVerified(items, usFresh);
+    items = mergeVerified(items, readVerifiedAlerts());
+
     const payload = {
       status: items.length ? 'cached' : 'empty',
       generatedAt: new Date().toISOString(),
@@ -385,7 +451,7 @@ async function getEmbassy() {
   const toTranslate = merged.filter((it) => !isChineseTitle(it.title));
   const zh = await Promise.all(toTranslate.map((it) => translateAuto(it.title)));
   let k = 0;
-  const items = merged.map((it) => {
+  const liveItems = merged.map((it) => {
     const hasZh = isChineseTitle(it.title);
     const title = hasZh ? it.title : (zh[k++] || it.title);
     return {
@@ -396,7 +462,9 @@ async function getEmbassy() {
       source: it.source,
       category: it.category || '',
     };
-  }).slice(0, MAX_ITEMS);
+  });
+  // 已核实官方提醒兜底：即使本轮某来源抓取失败，官方确认过的警报也不缺席。
+  const items = mergeVerified(liveItems, readVerifiedAlerts());
 
   const status = items.length ? 'ok' : (anyFailed ? 'partial' : 'empty');
   const payload = {

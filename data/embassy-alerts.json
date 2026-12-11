@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "note": "已核实的各国官方涉乌安全提醒。条目须来自官方 RSS / 使馆页面并经人工或工具核对，标题为中文（title 中文化、titleEn 保留官方原文）。构建时由 server/embassy.js 并入快照，严格受 7 天窗口约束，过期自动失效，无需手工删除。",
+  "items": [
+    {
+      "title": "美国驻基辅使馆安全警报：12 月 11 日全员远程办公，12 月 14 日恢复对外接待（适用于乌克兰全境）",
+      "titleEn": "Security Alert: Maximum Telework at U.S. Embassy Kyiv, Ukraine [11 December 2026]",
+      "url": "https://ua.usembassy.gov/security-alert-maximum-telework-at-u-s-embassy-kyiv-ukraine-11-december-2026/",
+      "publishedAt": "2026-12-11T06:39:11.000Z",
+      "source": "美国",
+      "category": "安全警报",
+      "verifiedFrom": "https://ua.usembassy.gov/feed/",
+      "verifiedNote": "官方 RSS pubDate = Fri, 11 Dec 2026 06:39:11 +0000；正文标注 Location: Ukraine – Countrywide，Event: Today is a maximum telework day for the U.S. Embassy. We will reopen to the public on Monday, December 14."
+    }
+  ]
+}
